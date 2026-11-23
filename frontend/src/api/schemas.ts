@@ -18,6 +18,8 @@ export const productSchema = z.object({
   inStock: z.boolean(),
   updatedAt: z.iso.datetime({ offset: true }),
   createdAt: z.iso.datetime({ offset: true }).optional(),
+  /** Pre-signed, expiring image URL (60 min), or null. Never store it: ask the API again. */
+  imageUrl: z.string().nullable().optional(),
 });
 export type Product = z.infer<typeof productSchema>;
 

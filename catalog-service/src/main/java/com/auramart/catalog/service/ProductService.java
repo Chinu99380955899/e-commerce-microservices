@@ -108,8 +108,7 @@ public class ProductService {
     }
 
     private static BusinessException productNotFound(UUID id) {
-        return new BusinessException("product-not-found", HttpStatus.NOT_FOUND,
-                "Product not found", "Product " + id + " not found");
+        return ProductErrors.productNotFound(id);
     }
 
     private static BusinessException concurrentUpdate() {

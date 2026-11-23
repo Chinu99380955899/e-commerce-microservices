@@ -3,6 +3,8 @@ package com.auramart.catalog.mapper;
 import com.auramart.catalog.domain.Product;
 import com.auramart.catalog.dto.ProductRequest;
 import com.auramart.catalog.dto.ProductResponse;
+import com.auramart.catalog.image.ImageStorage;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
 /**
@@ -10,7 +12,10 @@ import org.springframework.stereotype.Component;
  * Keeping this in one class means the conversion rules live in one place.
  */
 @Component
+@RequiredArgsConstructor
 public class ProductMapper {
+
+    private final ImageStorage images;
 
     public Product toEntity(ProductRequest request) {
         Product product = new Product();
@@ -39,6 +44,10 @@ public class ProductMapper {
         product.setStockQuantity(request.stockQuantity());
     }
 
+    /**
+     * The image URL is signed here, so it is valid for 60 minutes from now. Cached responses carry it
+     * too; CacheConfig checks at startup that a URL always outlives the cache entry holding it.
+     */
     public ProductResponse toResponse(Product product) {
         return new ProductResponse(
                 product.getId(),
@@ -51,6 +60,7 @@ public class ProductMapper {
                 product.getCurrency(),
                 product.getStockQuantity(),
                 product.getStockQuantity() > 0,
-                product.getUpdatedAt());
+                product.getUpdatedAt(),
+                product.getImageKey() == null ? null : images.presignedUrl(product.getImageKey()));
     }
 }

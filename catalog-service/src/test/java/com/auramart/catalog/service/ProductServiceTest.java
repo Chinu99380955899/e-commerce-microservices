@@ -11,6 +11,7 @@ import com.auramart.catalog.domain.Product;
 import com.auramart.catalog.dto.PagedResponse;
 import com.auramart.catalog.dto.ProductRequest;
 import com.auramart.catalog.dto.ProductResponse;
+import com.auramart.catalog.image.FakeImageStorage;
 import com.auramart.catalog.mapper.ProductMapper;
 import com.auramart.catalog.repository.ProductRepository;
 import com.auramart.common.error.BusinessException;
@@ -43,7 +44,7 @@ class ProductServiceTest {
     void setUp() {
         // The mapper has no dependencies, so a real one is simpler than a mock.
         // No Spring here, so no cache proxy: these tests check the business rules only.
-        ProductMapper mapper = new ProductMapper();
+        ProductMapper mapper = new ProductMapper(new FakeImageStorage());
         service = new ProductService(repository, mapper, new ProductLookup(repository, mapper));
     }
 

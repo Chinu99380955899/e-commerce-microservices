@@ -19,6 +19,7 @@ import { readControls, LATENCY_RANGE, type FailureArea } from './controls';
 import { keywordSearch, semanticSearch } from './search';
 import { planAssistantReply } from './assistant';
 import { sagaSnapshot } from './saga';
+import { detectImageType, MAX_IMAGE_BYTES } from '../lib/images';
 
 const API = `${config.apiBaseUrl}/api/v1`;
 const PROBLEM_BASE = 'https://auramart.dev/problems/';
@@ -107,7 +108,17 @@ function productDto(product: DemoProduct): Product {
     inStock: product.stockQuantity > 0,
     updatedAt: product.updatedAt,
     createdAt: product.createdAt,
+    imageUrl: product.imageUrl ?? null,
   };
+}
+
+/** Bytes to base64, in slices, because one giant String.fromCharCode call overflows the stack. */
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
 }
 
 function pageOf<T>(items: readonly T[], page: number, size: number) {
@@ -395,6 +406,58 @@ export const handlers = [
     if (!product)
       return problem(404, 'product-not-found', 'Product not found', `Product ${id} not found`);
     product.active = false;
+    product.updatedAt = new Date().toISOString();
+    persistDb();
+    return new HttpResponse(null, { status: 204 });
+  }),
+
+  // Product image. The real service stores it in S3 and returns a pre-signed URL; the demo keeps it
+  // as a data: URL in the demo database (best effort: browser storage is small, so a large image
+  // may be gone after a reload). Same rules as the server: 5 MB, JPEG/PNG/WebP by their first bytes.
+  http.put(`*${API}/products/:id/image`, async ({ request, params }) => {
+    const blocked = await gate('catalogue');
+    if (blocked) return blocked;
+    const forbidden = requireAdmin(request);
+    if (forbidden) return forbidden;
+    const id = String(params.id);
+    const product = getDb().products.find((p) => p.id === id && p.active);
+    if (!product)
+      return problem(404, 'product-not-found', 'Product not found', `Product ${id} not found`);
+    const form = await request.formData().catch(() => null);
+    const file = form?.get('file');
+    // Duck-typed on purpose: in tests the File comes from Node, not from jsdom's File class.
+    if (!file || typeof file === 'string') return validationError({ file: 'is required' });
+    if (file.size > MAX_IMAGE_BYTES) {
+      return problem(413, 'file-too-large', 'File too large', 'The image is larger than 5 MB');
+    }
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const type = detectImageType(bytes);
+    if (!type) {
+      return problem(
+        400,
+        'validation-error',
+        'Validation failed',
+        'file must be a JPEG, PNG or WebP image',
+      );
+    }
+    product.imageUrl = `data:${type};base64,${toBase64(bytes)}`;
+    product.updatedAt = new Date().toISOString();
+    persistDb();
+    return HttpResponse.json(productDto(product));
+  }),
+
+  http.delete(`*${API}/products/:id/image`, async ({ request, params }) => {
+    const blocked = await gate('catalogue');
+    if (blocked) return blocked;
+    const forbidden = requireAdmin(request);
+    if (forbidden) return forbidden;
+    const id = String(params.id);
+    const product = getDb().products.find((p) => p.id === id && p.active);
+    if (!product)
+      return problem(404, 'product-not-found', 'Product not found', `Product ${id} not found`);
+    if (!product.imageUrl)
+      return problem(404, 'image-not-found', 'Image not found', `Product ${id} has no image`);
+    product.imageUrl = null;
     product.updatedAt = new Date().toISOString();
     persistDb();
     return new HttpResponse(null, { status: 204 });

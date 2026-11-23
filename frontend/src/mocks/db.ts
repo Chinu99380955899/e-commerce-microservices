@@ -20,6 +20,8 @@ export interface DemoProduct {
   active: boolean;
   createdAt: string;
   updatedAt: string;
+  /** Demo stand-in for S3: the uploaded image as a data: URL. */
+  imageUrl?: string | null;
 }
 
 export interface CartRecord {

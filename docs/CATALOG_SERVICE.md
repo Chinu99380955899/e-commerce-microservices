@@ -35,6 +35,7 @@ flowchart LR
     ORD[Order service] -->|read price and stock| CAT
     CAT --> DB[(catalog_db<br/>PostgreSQL)]
     CAT -->|cache-aside| RC[(Redis<br/>cache)]
+    CAT -->|product images| S3[(S3 bucket<br/>SeaweedFS locally)]
 ```
 
 ---
@@ -47,8 +48,14 @@ flowchart LR
 com.auramart.catalog
 ├── CatalogServiceApplication   starts Spring, scans com.auramart.catalog and com.auramart.common
 ├── controller/ProductController HTTP endpoints under /api/v1/products
+├── controller/ProductImageController  PUT/DELETE /api/v1/products/{id}/image
 ├── service/ProductService       business rules, transactions, cache evictions
 ├── service/ProductLookup        cached read of one product (separate bean, see 6.6)
+├── service/ProductImageService  upload order and clean-up for images (see 6.7)
+├── service/ProductErrors        the catalog's business errors, worded in one place
+├── image/ImageStorage           where images live (S3ImageStorage is the real one)
+├── image/ImageType              JPEG/PNG/WebP, recognised by their first bytes
+├── image/ImageBucketInitializer creates the bucket on startup, locally only
 ├── repository/ProductRepository database queries, written as method names
 ├── domain/Product               the stored row (JPA entity)
 ├── dto/ProductRequest           input shape, with validation rules
@@ -59,6 +66,8 @@ com.auramart.catalog
 ├── cache/SingleFlightRedisCache one request loads a missing key, the others wait (step 4.9)
 ├── cache/SingleFlightRedisCacheManager creates those caches
 ├── config/CacheConfig           Redis cache manager: TTLs, serializers, error handler
+├── config/S3Config              S3 client and URL presigner
+├── config/ImageProperties       catalog.images.* settings
 └── config/OpenApiConfig         Swagger / OpenAPI title and version
 ```
 
@@ -97,6 +106,7 @@ Created by `V1__create_products.sql`, with `currency` corrected by `V2__currency
 | `V3__trigram_search.sql` | `pg_trgm` extension and a GIN trigram index on `name` |
 | `V4__trigram_search_brand_category.sql` | GIN trigram indexes on `brand` and `category` |
 | `V5__list_indexes.sql` | Partial indexes `WHERE active` for the list endpoint, measured with `EXPLAIN ANALYZE` |
+| `V6__product_image.sql` | `image_key` column: the S3 key of the product image |
 
 | Column | Type | Constraint | Why |
 |---|---|---|---|
@@ -110,6 +120,7 @@ Created by `V1__create_products.sql`, with `currency` corrected by `V2__currency
 | `currency` | VARCHAR(3) | NOT NULL | ISO code, stored upper-case (V2 changed it from CHAR) |
 | `stock_quantity` | INTEGER | NOT NULL, CHECK ≥ 0 | The database refuses negative stock even if code has a bug |
 | `active` | BOOLEAN | NOT NULL, default true | Soft delete |
+| `image_key` | VARCHAR(255) | nullable | S3 key of the image, never a URL: URLs are signed per response and expire |
 | `version` | BIGINT | NOT NULL, default 0 | Optimistic locking, incremented by Hibernate |
 | `created_at` | TIMESTAMPTZ | NOT NULL | Set once on create |
 | `updated_at` | TIMESTAMPTZ | NOT NULL | Changed on every update and on delete |
@@ -129,6 +140,7 @@ erDiagram
         VARCHAR currency
         INTEGER stock_quantity
         BOOLEAN active
+        VARCHAR image_key
         BIGINT version
         TIMESTAMPTZ created_at
         TIMESTAMPTZ updated_at
@@ -153,6 +165,8 @@ Base path: `/api/v1/products`. All bodies are JSON. Errors use the standard prob
 | `GET` | `/api/v1/products/{id}` | Get one active product | 200 | 400 (bad UUID), 404 |
 | `PUT` | `/api/v1/products/{id}` | Replace the editable fields | 200 | 400, 404, 409 concurrent-update |
 | `DELETE` | `/api/v1/products/{id}` | Soft-delete a product | 204 | 404 |
+| `PUT` | `/api/v1/products/{id}/image` | Upload or replace the image: `multipart/form-data`, one part `file` (JPEG, PNG or WebP, up to 5 MB) | 200 + product | 400 (no file, empty, not an image), 404, 413 file-too-large |
+| `DELETE` | `/api/v1/products/{id}/image` | Remove the image | 204 | 404 product-not-found or image-not-found |
 
 ### 4.2 List parameters
 
@@ -190,7 +204,9 @@ Response shape:
 
 ### 4.4 Response body (`ProductResponse`)
 
-`id`, `sku`, `name`, `description`, `category`, `brand`, `price`, `currency`, `stockQuantity`, `inStock`, `updatedAt`.
+`id`, `sku`, `name`, `description`, `category`, `brand`, `price`, `currency`, `stockQuantity`, `inStock`, `updatedAt`, `imageUrl`.
+
+`imageUrl` is a pre-signed S3 URL valid for 60 minutes, or `null` when the product has no image. Clients must not store it (section 6.7).
 
 Hidden on purpose: `version` and `active`. Clients do not need them, and exposing them would couple clients to internal details.
 
@@ -384,6 +400,56 @@ About 4–5 ms is the floor of this measurement (starting `curl` plus the HTTP r
 
 **Checked by hand:** with Redis stopped, get by id, list and search still return 200 from the database, about 0.5 s slower: one Redis timeout (G14). After Redis starts again, cached entries are back, because Redis saves to disk (AOF).
 
+### 6.7 Product images in S3 (Phase 4, steps 4.6–4.7) 🟡
+
+One image per product. `PUT /api/v1/products/{id}/image` uploads or replaces it; `DELETE` removes it. Every product response carries it as `imageUrl`, a pre-signed URL that expires.
+
+**Upload path:**
+
+```mermaid
+sequenceDiagram
+    participant A as Admin
+    participant S as ProductImageService
+    participant S3 as S3 (SeaweedFS locally)
+    participant DB as PostgreSQL
+    A->>S: PUT /products/{id}/image (part "file")
+    S->>S: at most 5 MB; type from the first bytes: JPEG, PNG or WebP
+    S->>DB: does the product exist? (nothing is uploaded for a missing one)
+    S->>S3: PUT products/{id}/{random}.png, with no database transaction open
+    S->>DB: short transaction: image_key = new key, updatedAt = now
+    alt the transaction failed
+        S->>S3: DELETE the new object, so nothing is left behind
+    else committed
+        S->>S3: DELETE the old object
+        S-->>A: 200, product with a freshly signed imageUrl
+    end
+```
+
+**Design decisions, and why:**
+
+| Decision | Why |
+|---|---|
+| The row stores the S3 key; the URL is signed for each response | A key never expires; a URL must. Signing is local work (an HMAC), not a call to S3 |
+| Private bucket, pre-signed GET URLs valid 60 minutes | Nobody can list or read the bucket; a URL opens one object for one hour |
+| `CacheConfig` checks the URL lifetime at startup | Cached responses carry URLs. A cache entry lives at most 12 minutes, so a 60-minute URL still has at least 48 when served. The app refuses to start if someone breaks that |
+| File type from the first bytes ("magic number"); SVG refused | The file name and `Content-Type` are claims. An HTML file served as `text/html` from our bucket would run scripts (stored XSS); SVG can carry scripts too |
+| The upload runs outside the database transaction | A slow upload must not hold one of the 20 pooled connections. The short update uses `TransactionTemplate` (a transaction in code), because an `@Transactional` method called from the same class skips the Spring proxy |
+| A new random key for every upload; `Cache-Control: immutable` | A URL never shows a different picture later, so browsers and a future CDN may cache it for good |
+| Upload and delete evict the product and every page from the cache | The next read shows the new image at once (tested) |
+| On AWS: no access keys anywhere | With no keys configured, `DefaultCredentialsProvider` finds the EC2 instance's IAM role. Keys exist only for the local server |
+| The bucket is created on startup only locally | Set `S3_CREATE_BUCKET=false` on AWS: the bucket is infrastructure (step 4.5), and the service's role should not be allowed to create buckets |
+| Soft delete keeps the image | The row is kept for undo and for orders; so is its picture |
+
+**Local S3 (step 4.7): SeaweedFS instead of LocalStack.** Since March 2026 LocalStack needs an account token, and MinIO's community edition is archived. SeaweedFS 4.52 (Apache 2.0) runs in Compose on port 8333, and with one admin identity from environment variables it checks every signature: the tests show that unsigned, tampered and expired URLs get 403. Two traps found while setting it up:
+- Credentials given in an `-s3.config` file failed to load ("no signing key found for STS service"), and the server then **allowed anonymous access**. Environment-variable credentials work.
+- In `server` mode it ignores `-master.telemetry=false`. Compose maps `telemetry.seaweedfs.com` to `127.0.0.1` inside the container, so nothing leaves it.
+
+The service code is plain AWS SDK v2 with an endpoint setting, so moving to LocalStack (with a token) or to real S3 is configuration only.
+
+**Frontend:** `ProductArt` shows the photo and falls back to the drawn illustration if it cannot load (for example, an expired URL). The admin edit page has an image card that uploads as soon as a file is chosen. It puts the returned product in the query cache at once, so the form's `expectedUpdatedAt` moves on and the next save is not a false conflict.
+
+**Checked by hand (curl and the browser, real app):** upload 200; download through `imageUrl` 200 `image/png`, byte-for-byte the uploaded file; the same URL without its signature 403; a 6 MB upload 413 `file-too-large` from the servlet limit; the product page and the catalogue card show the photo, and products without one keep their illustration.
+
 ---
 
 ## 7. Concurrency
@@ -410,7 +476,9 @@ Every error is an RFC 9457 problem. The `type` field is `https://auramart.dev/pr
 | `duplicate-sku` | 409 | Duplicate SKU | Service, create |
 | `product-not-found` | 404 | Product not found | Service, get, update, delete |
 | `concurrent-update` | 409 | Concurrent update | Service (stale timestamp), handler (version conflict) |
-| `validation-error` | 400 | Validation failed | Controller (paging and sort), handler (`@Valid` fields, bad UUID) |
+| `validation-error` | 400 | Validation failed | Controller (paging and sort), handler (`@Valid` fields, bad UUID, missing `file` part), image service (empty file, not an image) |
+| `image-not-found` | 404 | Image not found | Image service, delete image |
+| `file-too-large` | 413 | File too large | Image service (over 5 MB), handler (the servlet's multipart limit) |
 
 Example, bad UUID:
 
@@ -461,6 +529,14 @@ A rule is worth more when it is checked more than once. The catalog checks most 
 | `spring.data.redis.host` / `port` | `${REDIS_HOST:localhost}` / `${REDIS_PORT:6380}` | The Compose Redis is published on **6380**: a Redis installed natively on Windows owns `127.0.0.1:6379` and answered instead of the container |
 | `spring.data.redis.timeout` / `connect-timeout` | 500 ms / 1 s | A slow or dead Redis fails fast; the request falls back to the database |
 | `management.endpoints.web.exposure.include` | `health,info,metrics` | `metrics` shows the cache hit rate; `env` and `beans` stay closed |
+| `catalog.images.endpoint` | `${S3_ENDPOINT:http://localhost:8333}` | Local SeaweedFS; empty on AWS |
+| `catalog.images.access-key` / `secret-key` | `${S3_ACCESS_KEY:}` / `${S3_SECRET_KEY:}` | From `infra/.env` locally; **empty on AWS**, where the IAM role is used |
+| `catalog.images.bucket` | `${S3_BUCKET:auramart-product-images}` | Bucket names are global on AWS: set a unique one there |
+| `catalog.images.region` / `path-style-access` | `${AWS_REGION:us-east-1}` / `${S3_PATH_STYLE:true}` | Path style (`host/bucket/key`) for local servers; `false` on AWS |
+| `catalog.images.url-ttl` | 60m | Lifetime of a pre-signed URL; must outlive cache entries (checked at startup) |
+| `catalog.images.max-size` | 5MB | Largest image accepted |
+| `catalog.images.create-bucket-if-missing` | `${S3_CREATE_BUCKET:true}` | Local convenience; `false` on AWS |
+| `spring.servlet.multipart.max-file-size` / `max-request-size` | 5MB / 6MB | Bigger uploads are refused while the request is read, before they fill memory |
 
 **API docs:** Swagger UI at `http://localhost:8082/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs` (springdoc 3.0.3, the line for Spring Boot 4.0).
 
@@ -473,8 +549,10 @@ A rule is worth more when it is checked more than once. The catalog checks most 
 cd infra
 docker compose up -d
 
-# 2. password for this terminal (PowerShell)
+# 2. secrets for this terminal (PowerShell), values from infra/.env
 $env:POSTGRES_PASSWORD = "<value from infra/.env>"
+$env:S3_ACCESS_KEY = "<value from infra/.env>"
+$env:S3_SECRET_KEY = "<value from infra/.env>"
 
 # 3. build the shared library, then run the service
 cd ..
@@ -501,10 +579,16 @@ mvn -pl catalog-service spring-boot:run
 | `ProductServiceTest.getActiveOfAMissingProductIsNotFound` | Unit | Get of a missing product gives `product-not-found` |
 | `CatalogServiceApplicationTests` | Startup | The app starts and all migrations match the entity |
 | `ProductApiIntegrationTest` (11 tests) | Integration, Testcontainers | Real HTTP and real PostgreSQL: create and get, duplicate SKU, validation, bad UUID, stale and fresh update, delete, typo search on name and brand, blank search, bad sort, OpenAPI docs |
+| `ProductImageIntegrationTest` (8 tests) | Integration, Testcontainers (SeaweedFS) | Upload, then download through the URL: same bytes, `image/png`; the bucket is private (unsigned URL 403) and signatures are checked (tampered 403); an expired URL gets 403; replacing an image deletes the old object; delete removes object and URL, a second delete is `image-not-found`; HTML disguised as a PNG is refused and nothing is stored; no `file` part is a validation error; an unknown product is 404 and nothing is stored |
+| `ProductImageServiceTest` (7 tests) | Unit | Upload order and clean-up with an in-memory bucket: the old object goes after success; the new one goes when the commit fails; a non-image, a too-large file and an unknown product store nothing; delete; `image-not-found` |
+| `ImageTypeTest` (3 tests) | Unit | JPEG, PNG and WebP recognised by their bytes; HTML, SVG, GIF, empty and cut-short files refused |
+| `CacheConfigTest` | Unit | An image URL lifetime shorter than a cache entry's life is refused at startup |
+| `GlobalExceptionHandlerTest` (common-lib, 2 tests) | Unit | The servlet's size limit becomes 413 `file-too-large`; a missing part becomes 400 with `errors.file` |
+| Frontend: `ProductArt.test`, `images.test`, `ProductFormPage.test` (8 tests) | Vitest | Photo shown, illustration as fallback when it fails to load; the same file rules as the server; the edit page uploads the chosen file and shows the result, and refuses a GIF without uploading |
 | `SingleFlightRedisCacheTest` (6 tests) | Integration, Testcontainers | 20 concurrent misses run a slow loader once; 20 concurrent `getActive` calls through the real service store the product once; a crashed lock holder only delays the others; a waiter reads the database itself after the maximum wait; a failed load releases the lock; values stored under the lock keep their own TTL. Checked that 4 of the 6 fail when the lock is switched off |
 | `ProductCacheIntegrationTest` (6 tests) | Integration, Testcontainers | Real Redis. A row changed directly in the database (behind the cache) still shows the old value, which proves the answer came from Redis; then update, delete and create evict it. Also: TTL 10–12 min with jitter, "not found" TTL ≤ 60 s, a repeated miss counts as a cache hit, list and search pages are cleared on writes |
 
-Run with: `mvn -pl catalog-service -am test`. **Docker must be running**: `TestcontainersConfiguration` starts a throwaway `pgvector/pgvector:pg17` and a `redis:7.4` container, so the tests need neither the Compose containers nor `POSTGRES_PASSWORD`.
+Run with: `mvn -pl catalog-service -am test`. **Docker must be running**: `TestcontainersConfiguration` starts a throwaway `pgvector/pgvector:pg17`, a `redis:7.4` and a `chrislusf/seaweedfs:4.52` container, so the tests need neither the Compose containers nor any secret.
 
 **Checked by hand:** the frontend (`npm run dev:real` with `.env.real.local` pointing at 8082) lists real products and finds "Wireless Noise Cancelling Headphones" for `hedphones`.
 
@@ -528,15 +612,19 @@ Fixed: G1 (raced duplicate SKU now 409), G4 (one not-found helper), G6 (search, 
 | G14 | While Redis is down, every request waits for one Redis timeout (500 ms) | About 0.5 s extra per request; correct answers, but slow under load | Circuit breaker around the cache (Resilience4j), so Redis is skipped after a few failures |
 | G15 | Cache-aside race: a reader that read the old row just before a write commits can store it just after the evict | Rare stale data, up to 12 minutes | Delayed second evict, or versioned entries; step 4.11 (evict on `ProductUpdated` events) narrows it |
 | G16 | An evict that fails while Redis is down is lost, and Redis keeps old entries across a restart (AOF) | After an outage, changes made during it can show old data for up to 12 minutes | Evict from the `ProductUpdated` event with retries (step 4.11), or flush the catalog keys when Redis comes back |
+| G18 | If deleting a replaced image fails (S3 down), the old object stays in the bucket | Orphan objects cost a little storage | A nightly job that deletes objects no row points at, or an S3 lifecycle rule |
+| G19 | Uploads pass through the service | Each upload uses up to 5 MB of service memory and bandwidth | Pre-signed PUT: the browser uploads straight to S3, the service only signs, checks and records the key |
+| G20 | Images are served straight from S3, with a new signature in every response | No CDN caching: every new URL is a new cache key | CloudFront in front of the bucket (step 11.10), with signed cookies or public image paths |
+| G21 | The demo-mode upload (MSW) has no automated test | In Vitest, jsdom's `File` and Node's `fetch` do not mix, so a multipart body cannot reach the mock server | Only type-checked; the real multipart path is covered by `ProductImageIntegrationTest` |
 
 ---
 
 ## 13. Next steps, in order
 
-1. Commit and merge step 4.9 (stampede protection; tests green).
-2. Steps 4.6–4.7: product images in S3 with pre-signed URLs, built against LocalStack. Step 4.5 (a real AWS account and an IAM user) is needed only to run it on AWS.
-3. Step 4.12: Caffeine local cache for categories, with a categories endpoint.
+1. Commit and merge steps 4.6–4.7 (product images; tests green).
+2. Step 4.12: Caffeine local cache for categories, with a categories endpoint.
+3. Step 4.5, when you have an AWS account: a bucket, and an IAM policy that allows only `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on it. Until Phase 11 the local SeaweedFS is enough.
 4. Step 4.11 waits for Kafka (Phase 7). Step 1.5 then 3.13 (read replica) can be done any time.
-5. Optional tuning: G12 to G16.
+5. Optional tuning: G12 to G21.
 
 Each later service follows the same pattern: contract, migration, entity, DTOs, mapper, repository, service, controller, tests, then documentation like this one.

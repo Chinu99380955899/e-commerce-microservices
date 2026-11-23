@@ -6,6 +6,9 @@ import java.util.UUID;
 
 /**
  * What the client receives. It leaves out internal fields such as version and active.
+ *
+ * @param imageUrl a pre-signed S3 URL for the product image, valid for 60 minutes, or null when the
+ *                 product has no image. Clients must not store it: ask the API again for a fresh one.
  */
 public record ProductResponse(
         UUID id,
@@ -18,6 +21,7 @@ public record ProductResponse(
         String currency,
         int stockQuantity,
         boolean inStock,
-        Instant updatedAt
+        Instant updatedAt,
+        String imageUrl
 ) {
 }

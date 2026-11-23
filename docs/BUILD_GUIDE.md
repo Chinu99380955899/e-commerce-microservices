@@ -93,7 +93,7 @@ It follows **AuraMart_System_Design.pdf**: the target is **10,000 RPS at peak, p
 | 4.4 | Measure response time before and after in Postman | Proving performance gains |
 | 4.5 | Create an AWS free-tier account and an S3 bucket. Use an IAM user with an S3-only policy | AWS IAM, least privilege |
 | 4.6 | Upload product images with the AWS SDK v2 and return **pre-signed URLs** | Object storage |
-| 4.7 | Use LocalStack in Docker for local S3 | Dev/prod parity |
+| 4.7 | Use LocalStack in Docker for local S3. *Since March 2026 LocalStack needs an account token, so this project uses SeaweedFS instead (see CATALOG_SERVICE.md, section 6.7).* | Dev/prod parity |
 | 4.8 | Cache list pages `products:list:{hash(params)}` and search results, TTL 10 min **+ random jitter** [SD §8] | Cache avalanche |
 | 4.9 | Prevent **stampede**: single-flight lock with `SET NX` on miss | Cache stampede |
 | 4.10 | Prevent **penetration**: cache "not found" for 60 s | Cache penetration |

@@ -154,3 +154,18 @@ export function updateProduct(
 export function deleteProduct(id: string): Promise<void> {
   return request(`/products/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
+
+/** Uploads or replaces the product image (JPEG, PNG or WebP, up to 5 MB). Returns the product. */
+export function uploadProductImage(id: string, file: File): Promise<Product> {
+  const form = new FormData();
+  form.append('file', file);
+  return request(`/products/${encodeURIComponent(id)}/image`, {
+    method: 'PUT',
+    body: form,
+    schema: productSchema,
+  });
+}
+
+export function deleteProductImage(id: string): Promise<void> {
+  return request(`/products/${encodeURIComponent(id)}/image`, { method: 'DELETE' });
+}

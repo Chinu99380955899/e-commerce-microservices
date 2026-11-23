@@ -99,7 +99,10 @@ export async function request<T>(path: string, options: RequestOptions<T> = {}):
     Accept: 'application/json',
     'X-Request-Id': newRequestId(),
   };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  // A FormData body (file upload) is sent as multipart/form-data. The browser must set that
+  // Content-Type itself, because it adds the boundary that separates the parts.
+  const isForm = body instanceof FormData;
+  if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json';
   if (withIdentity) {
     const effectiveCustomerId = customerId ?? identity.customerId;
     if (effectiveCustomerId) headers['X-Customer-Id'] = effectiveCustomerId;
@@ -111,7 +114,7 @@ export async function request<T>(path: string, options: RequestOptions<T> = {}):
     response = await fetch(buildUrl(path, query), {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
       signal,
     });
   } catch (error) {

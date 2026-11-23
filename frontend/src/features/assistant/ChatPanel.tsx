@@ -355,7 +355,13 @@ function MiniProduct({ product }: { product: Product }) {
   const outOfStock = product.stockQuantity === 0;
   return (
     <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-white p-2.5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <ProductArt sku={product.sku} category={product.category} brand={null} size="sm" />
+      <ProductArt
+        sku={product.sku}
+        category={product.category}
+        brand={null}
+        imageUrl={product.imageUrl}
+        size="sm"
+      />
       <div className="min-w-0 flex-1">
         <Link
           to={`/products/${product.id}`}

@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 /**
  * Turns exceptions into RFC 9457 problem responses, the same shape in every service.
@@ -51,6 +53,30 @@ public class GlobalExceptionHandler {
                 "This product was changed by someone else. Reload to see the latest version.");
         problem.setType(URI.create(PROBLEM_BASE + "concurrent-update"));
         problem.setTitle("Concurrent update");
+        return problem;
+    }
+
+    /**
+     * An upload bigger than spring.servlet.multipart.max-file-size. The servlet refuses it while reading
+     * the request, before any controller runs; without this handler Spring answers in its own format.
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ProblemDetail handleUploadTooLarge(MaxUploadSizeExceededException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.CONTENT_TOO_LARGE, "The upload is larger than the allowed size.");
+        problem.setType(URI.create(PROBLEM_BASE + "file-too-large"));
+        problem.setTitle("File too large");
+        return problem;
+    }
+
+    /** A multipart request without the expected part, for example no "file" part on an image upload. */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ProblemDetail handleMissingPart(MissingServletRequestPartException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST, "One or more fields are invalid.");
+        problem.setType(URI.create(PROBLEM_BASE + "validation-error"));
+        problem.setTitle("Validation failed");
+        problem.setProperty("errors", Map.of(ex.getRequestPartName(), "is required"));
         return problem;
     }
 

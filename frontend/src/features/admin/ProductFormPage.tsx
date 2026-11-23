@@ -13,6 +13,8 @@ import { toast } from '../../lib/toast';
 import { Button } from '../../components/ui/Button';
 import { SelectField, TextField } from '../../components/ui/Field';
 import { Badge, Card, ErrorState, Skeleton } from '../../components/ui/Status';
+import type { Product } from '../../api/schemas';
+import { ProductImageCard } from './ProductImageCard';
 import type { z } from 'zod';
 
 /** The form works on the input shape (brand may be empty); submit parses it into the request shape. */
@@ -65,6 +67,7 @@ export function ProductFormPage() {
           : undefined
       }
       expectedUpdatedAt={product.data?.updatedAt}
+      product={product.data}
     />
   );
 }
@@ -73,10 +76,12 @@ function ProductForm({
   id,
   defaults,
   expectedUpdatedAt,
+  product,
 }: {
   id: string | undefined;
   defaults: ProductFormInput | undefined;
   expectedUpdatedAt: string | undefined;
+  product: Product | undefined;
 }) {
   const editing = Boolean(id);
   const navigate = useNavigate();
@@ -163,7 +168,11 @@ function ProductForm({
             <p className="text-sm text-slate-600 dark:text-slate-400">
               The SKU can't be changed after a product is created.
             </p>
-          ) : null}
+          ) : (
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              You can add an image once the product is created.
+            </p>
+          )}
         </div>
         <Link
           to="/admin/products"
@@ -192,6 +201,8 @@ function ProductForm({
           </Button>
         </div>
       ) : null}
+
+      {editing && product ? <ProductImageCard product={product} /> : null}
 
       <form
         noValidate

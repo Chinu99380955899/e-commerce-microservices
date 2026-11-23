@@ -63,8 +63,34 @@ services:
       timeout: 3s
       retries: 10
 
+  s3:                                              # S3-compatible storage for product images (step 4.7)
+    # Local stand-in for AWS S3. The build guide names LocalStack, but since March 2026 LocalStack
+    # needs an account token, and MinIO's community edition is archived. The app only sees
+    # "an S3 endpoint", so switching to LocalStack or real S3 is configuration, not code.
+    image: chrislusf/seaweedfs:4.52
+    command: ["server", "-dir=/data", "-s3"]
+    environment:                                   # with these set, every request must be signed
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+    extra_hosts:
+      # SeaweedFS reports usage statistics once 10 GiB are stored, and in "server" mode it ignores
+      # -master.telemetry=false (checked on 4.52). This makes sure nothing leaves the container.
+      - "telemetry.seaweedfs.com:127.0.0.1"
+    ports:
+      - "8333:8333"
+    volumes:
+      - s3-data:/data
+    healthcheck:
+      # 127.0.0.1, not localhost: inside this image localhost resolves to IPv6 (::1),
+      # and SeaweedFS listens on IPv4 only, so a localhost check is refused forever.
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8333/healthz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   postgres-data:
   mysql-data:
   mongo-data:
   redis-data:
+  s3-data:

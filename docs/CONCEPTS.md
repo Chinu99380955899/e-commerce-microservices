@@ -68,7 +68,7 @@ flowchart TD
     P0[Phase 0 setup ✅] --> P1[Phase 1 infrastructure ✅ partial]
     P1 --> P2[Phase 2 common-lib ✅ mostly]
     P2 --> P3[Phase 3 catalog ✅ CRUD, search, tests · ⬜ read replica]
-    P3 --> P4[Phase 4 caching ✅ Redis cache · 🟡 stampede lock · ⬜ images in S3]
+    P3 --> P4[Phase 4 ✅ Redis cache, stampede lock · 🟡 images in S3 · ⬜ categories cache]
     P4 --> P5[Phase 5 auth and gateway ⬜]
     P5 --> P6[Phase 6 inventory and orders ⬜]
     P6 --> P7[Phase 7 Kafka saga ⬜]
@@ -347,11 +347,37 @@ sequenceDiagram
 - **Fix:** publish project containers on unusual host ports (Postgres 5435, Redis 6380).
 - **Check:** `netstat -ano | findstr :6379` shows every process listening on a port.
 
-### 3.35 Stampede protection (single flight) 🟡
+### 3.35 Stampede protection (single flight) ✅
 - **What:** when many requests miss the same cache key at once, only one loads it. It takes a lock in Redis (`SET lockKey token NX PX 3000`: set only if absent, expire after 3 s), loads, stores the value, then releases the lock. The others wait until the lock is gone and read the cache.
 - **Why:** a popular entry expiring under load would otherwise send hundreds of identical queries to the database at the same moment. Measured: 50 identical searches at once on 1M products, one database query.
 - **Where:** `cache/SingleFlightRedisCache`, used by every `@Cacheable(sync = true)`.
 - **Mistakes to avoid:** a lock without an expiry (a crashed pod blocks the key forever); deleting a lock without checking it is still yours (after an expiry, someone else may own it, hence the Lua compare-and-delete); releasing the lock before storing the value (waiters would find the lock gone and nothing to read); trusting a concurrency test that never failed (switch the lock off once and watch the test fail).
+
+### 3.36 Object storage and pre-signed URLs 🟡
+- **What:** files live in a bucket (S3), not in the database. The bucket is private; the API hands out a **pre-signed URL**: a normal link plus a signature and an expiry (`X-Amz-Expires=3600`). Anyone holding it can download that one object until it expires.
+- **Why:** the database stays small and fast, the image traffic goes to S3, and access stays controlled without making the bucket public.
+- **Where:** `S3ImageStorage.presignedUrl`, `ProductMapper.toResponse`.
+- **Mistake to avoid:** storing the URL. Store the key and sign when answering, or every stored link breaks after an hour. And a URL inside a cached response must outlive the cache entry: `CacheConfig` checks that at startup.
+
+### 3.37 Never trust a file's name or Content-Type 🟡
+- **What:** the type of an upload is read from its first bytes (the "magic number": `89 50 4E 47` is PNG, `FF D8 FF` is JPEG), and S3 is told the type that was found.
+- **Why:** an attacker can send an HTML page named `cat.png` as `image/png`. Served back as HTML from our domain, its scripts would run in shoppers' browsers (stored XSS). SVG is refused for the same reason.
+- **Where:** `ImageType.detect`; the frontend's `checkImageFile` is only a convenience, the server decides.
+
+### 3.38 Keep slow work out of database transactions 🟡
+- **What:** upload to S3 first, then open a short transaction to save the key. If the transaction fails, delete the uploaded object.
+- **Why:** a transaction holds a pooled connection. An upload that takes seconds inside one would block other requests once the 20 connections are busy.
+- **Where:** `ProductImageService.upload`, with `TransactionTemplate` for the short part.
+
+### 3.39 IAM roles, not access keys 🟡
+- **What:** on AWS the service gets permissions from the machine's IAM role; the SDK's default credentials chain finds it. There is no access key in code, config or environment.
+- **Why:** a key can leak (logs, git, a screenshot) and works from anywhere until someone revokes it. A role's credentials are short-lived and only work on that machine.
+- **Where:** `S3Config.credentials`: static keys only when `S3_ACCESS_KEY` is set, which is the local case.
+
+### 3.40 Local stand-ins for cloud services 🟡
+- **What:** an S3-compatible server in Docker (SeaweedFS) instead of real S3 during development and tests.
+- **Why:** free, offline and repeatable, and the same SDK code runs against both (dev/prod parity).
+- **Mistake to avoid:** assuming the stand-in is strict. Prove it: the tests check that unsigned, tampered and expired URLs are refused. One misconfiguration (credentials in a file that failed to load) silently allowed anonymous access.
 
 ---
 
@@ -368,6 +394,9 @@ sequenceDiagram
 | Spring Cache annotations on Redis | Little code, and the cache logic stays out of the business rules | Hand-written `GET`/`SET` calls in every method |
 | Clear all list and search pages on any write | Always correct, and products change rarely | Working out which pages a change affects |
 | Typed JSON per cache | Readable, no class names in Redis | Java serialization, or JSON with `@class` type hints |
+| SeaweedFS as local S3 | No account needed, Apache 2.0, checks signatures | LocalStack (needs an account token since March 2026), MinIO (community edition archived) |
+| Upload through the service | Simple, and the server checks every byte before storing | Pre-signed PUT straight to S3 (better at scale, gap G19) |
+| One image per product, key in the `products` row | All the catalogue needs now | A `product_images` table (several images, ordering) |
 
 ---
 

@@ -22,7 +22,12 @@ export function ProductCard({ product }: { product: Product }) {
         onMouseEnter={prefetch}
         onFocus={prefetch}
       >
-        <ProductArt sku={product.sku} category={product.category} brand={product.brand} />
+        <ProductArt
+          sku={product.sku}
+          category={product.category}
+          brand={product.brand}
+          imageUrl={product.imageUrl}
+        />
         <div className="flex flex-1 flex-col gap-1 px-1">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             {categoryLabel(product.category)}

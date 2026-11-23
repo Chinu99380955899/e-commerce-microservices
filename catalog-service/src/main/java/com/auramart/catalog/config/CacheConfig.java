@@ -55,9 +55,13 @@ public class CacheConfig implements CachingConfigurer {
     static final SingleFlightRedisCache.Settings SINGLE_FLIGHT = new SingleFlightRedisCache.Settings(
             Duration.ofSeconds(3), Duration.ofSeconds(5), Duration.ofMillis(25));
 
+    /** A cached pre-signed image URL must stay valid this long after its cache entry expires. */
+    static final Duration MIN_URL_LIFE_AFTER_CACHE = Duration.ofMinutes(30);
+
     @Bean
     RedisCacheManager cacheManager(RedisConnectionFactory connectionFactory, JsonMapper jsonMapper,
-            StringRedisTemplate redis) {
+            StringRedisTemplate redis, ImageProperties images) {
+        requireUrlsToOutliveCacheEntries(images.urlTtl());
         RedisCacheWriter writer = RedisCacheWriter.create(connectionFactory, writerConfig -> writerConfig
                 // SCAN instead of KEYS when a whole cache is cleared: KEYS blocks Redis while it walks every key.
                 .batchStrategy(BatchStrategies.scan(1000))
@@ -89,6 +93,19 @@ public class CacheConfig implements CachingConfigurer {
                 CacheKeys.PRODUCT, productCache,
                 CacheKeys.PRODUCT_LIST, pageCache,
                 CacheKeys.PRODUCT_SEARCH, pageCache), redis, SINGLE_FLIGHT);
+    }
+
+    /**
+     * Cached responses carry pre-signed image URLs, signed when the entry was stored. An entry lives at
+     * most 12 minutes, so a URL must be valid for at least 12 minutes plus some time for the client to
+     * use it. Fail at startup if someone shortens the URL lifetime or lengthens the cache TTL too far.
+     */
+    static void requireUrlsToOutliveCacheEntries(Duration urlTtl) {
+        Duration needed = BASE_TTL.plus(MAX_JITTER).plus(MIN_URL_LIFE_AFTER_CACHE);
+        if (urlTtl.compareTo(needed) < 0) {
+            throw new IllegalStateException("catalog.images.url-ttl is " + urlTtl + " but must be at least "
+                    + needed + ": cached responses would hand out image URLs that have already expired");
+        }
     }
 
     /**

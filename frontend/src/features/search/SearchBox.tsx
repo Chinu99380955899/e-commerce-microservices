@@ -157,7 +157,13 @@ export function SearchBox() {
                   : 'hover:bg-slate-50 dark:hover:bg-slate-800',
               )}
             >
-              <ProductArt sku={product.sku} category={product.category} brand={null} size="sm" />
+              <ProductArt
+                sku={product.sku}
+                category={product.category}
+                brand={null}
+                imageUrl={product.imageUrl}
+                size="sm"
+              />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium text-slate-900 dark:text-slate-100">
                   {product.name}

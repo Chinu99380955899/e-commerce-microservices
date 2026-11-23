@@ -30,7 +30,21 @@
 		<java.version>21</java.version>
 		<!-- springdoc 3.0.x is the line built for Spring Boot 4.0.x -->
 		<springdoc.version>3.0.3</springdoc.version>
+		<!-- AWS SDK for Java v2, for product images in S3 (step 4.6) -->
+		<aws-sdk.version>2.57.10</aws-sdk.version>
 	</properties>
+	<dependencyManagement>
+		<dependencies>
+			<!-- One version for every AWS SDK module, so s3, auth, http clients always match -->
+			<dependency>
+				<groupId>software.amazon.awssdk</groupId>
+				<artifactId>bom</artifactId>
+				<version>${aws-sdk.version}</version>
+				<type>pom</type>
+				<scope>import</scope>
+			</dependency>
+		</dependencies>
+	</dependencyManagement>
 	<dependencies>
 		<dependency>
 			<groupId>com.auramart</groupId>
@@ -74,6 +88,17 @@
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
 			<version>${springdoc.version}</version>
+		</dependency>
+		<!-- Step 4.6: S3 client and URL presigner. Netty is only for the async client, which we do not use. -->
+		<dependency>
+			<groupId>software.amazon.awssdk</groupId>
+			<artifactId>s3</artifactId>
+			<exclusions>
+				<exclusion>
+					<groupId>software.amazon.awssdk</groupId>
+					<artifactId>netty-nio-client</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 
 		<dependency>

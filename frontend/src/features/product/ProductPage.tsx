@@ -112,6 +112,7 @@ function ProductDetails({ product }: { product: Product }) {
             sku={product.sku}
             category={product.category}
             brand={product.brand}
+            imageUrl={product.imageUrl}
             size="lg"
             className="w-full"
           />

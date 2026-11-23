@@ -158,7 +158,7 @@ class SingleFlightRedisCacheTest {
 
     private static ProductResponse product(UUID id) {
         return new ProductResponse(id, "SF-TEST", "Loaded Product", "Loaded by a test", "electronics", "AuraTest",
-                new BigDecimal("10.00"), "INR", 1, true, Instant.parse("2026-01-01T00:00:00Z"));
+                new BigDecimal("10.00"), "INR", 1, true, Instant.parse("2026-01-01T00:00:00Z"), null);
     }
 
     /** Starts all tasks at the same instant (a start gate), so they really race each other. */

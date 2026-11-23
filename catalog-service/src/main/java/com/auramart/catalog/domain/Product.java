@@ -46,6 +46,10 @@ public class Product {
     @Column(nullable = false)
     private boolean active = true;
 
+    /** S3 object key of the product image, or null. The URL is signed when a response is built. */
+    @Column(name = "image_key", length = 255)
+    private String imageKey;
+
     @Version                       // optimistic locking: detects concurrent updates
     private long version;
 

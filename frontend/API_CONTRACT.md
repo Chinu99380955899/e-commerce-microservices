@@ -22,30 +22,33 @@ development, and a mismatch logs a console warning instead of crashing.
 
 ```ts
 type Product = {
-  id: string; // UUID
-  sku: string;
-  name: string;
-  description: string;
-  category: 'electronics' | 'kitchen' | 'fitness' | 'bags' | 'home' | 'books' | string;
-  brand: string | null;
-  price: number; // INR, two decimals
-  currency: string; // "INR"
-  stockQuantity: number; // whole number, 0 or more
-  inStock: boolean;
-  updatedAt: string; // ISO-8601
-  createdAt?: string; // ISO-8601, used by the "newest" sort
+    id: string; // UUID
+    sku: string;
+    name: string;
+    description: string;
+    category: 'electronics' | 'kitchen' | 'fitness' | 'bags' | 'home' | 'books' | string;
+    brand: string | null;
+    price: number; // INR, two decimals
+    currency: string; // "INR"
+    stockQuantity: number; // whole number, 0 or more
+    inStock: boolean;
+    updatedAt: string; // ISO-8601
+    createdAt?: string; // ISO-8601, used by the "newest" sort
+    imageUrl?: string | null; // pre-signed image URL, valid 60 minutes; null when there is no image
 };
 ```
 
-| Method and path                             | Request                                                                                                                           | Response                                                                                        | Errors                                                                   |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| `GET /products?category=&page=&size=&sort=` | `page` 0-based (default 0), `size` default 20, max 100. `sort`: `name,asc` (default), `price,asc`, `price,desc`, `createdAt,desc` | `PagedModel<Product>`, active products only                                                     | 400 `validation-error` (bad `sort`, `size` or `page`)                    |
-| `GET /products/{id}`                        |                                                                                                                                   | `Product`                                                                                       | 400 `validation-error` (not a UUID); 404 `product-not-found`             |
-| `GET /products/search?q=&page=&size=`       | `q` required, typo-tolerant                                                                                                       | `PagedModel<Product>` ranked by similarity                                                      | 400 `validation-error` (blank `q`)                                       |
-| `GET /products/semantic-search?q=&limit=`   | `limit` default 8, max 20                                                                                                         | `{ query: string, results: { product: Product, score: number }[] }`, best first, `score` 0 to 1 | 400 `validation-error` (blank `q`)                                       |
-| `POST /products`                            | Admin. `ProductRequest`                                                                                                           | 201, `Location` header, `Product`                                                               | 400 `validation-error`; 409 `duplicate-sku`                              |
-| `PUT /products/{id}`                        | Admin. `ProductRequest` plus optional `expectedUpdatedAt`                                                                         | 200, `Product`                                                                                  | 400 `validation-error`; 404 `product-not-found`; 409 `concurrent-update` |
-| `DELETE /products/{id}`                     | Admin                                                                                                                             | 204. Soft delete: the product disappears from lists and returns 404                             | 404 `product-not-found`                                                  |
+| Method and path                             | Request                                                                                                                           | Response                                                                                        | Errors                                                                                                         |
+| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `GET /products?category=&page=&size=&sort=` | `page` 0-based (default 0), `size` default 20, max 100. `sort`: `name,asc` (default), `price,asc`, `price,desc`, `createdAt,desc` | `PagedModel<Product>`, active products only                                                     | 400 `validation-error` (bad `sort`, `size` or `page`)                                                          |
+| `GET /products/{id}`                        |                                                                                                                                   | `Product`                                                                                       | 400 `validation-error` (not a UUID); 404 `product-not-found`                                                   |
+| `GET /products/search?q=&page=&size=`       | `q` required, typo-tolerant                                                                                                       | `PagedModel<Product>` ranked by similarity                                                      | 400 `validation-error` (blank `q`)                                                                             |
+| `GET /products/semantic-search?q=&limit=`   | `limit` default 8, max 20                                                                                                         | `{ query: string, results: { product: Product, score: number }[] }`, best first, `score` 0 to 1 | 400 `validation-error` (blank `q`)                                                                             |
+| `POST /products`                            | Admin. `ProductRequest`                                                                                                           | 201, `Location` header, `Product`                                                               | 400 `validation-error`; 409 `duplicate-sku`                                                                    |
+| `PUT /products/{id}`                        | Admin. `ProductRequest` plus optional `expectedUpdatedAt`                                                                         | 200, `Product`                                                                                  | 400 `validation-error`; 404 `product-not-found`; 409 `concurrent-update`                                       |
+| `DELETE /products/{id}`                     | Admin                                                                                                                             | 204. Soft delete: the product disappears from lists and returns 404                             | 404 `product-not-found`                                                                                        |
+| `PUT /products/{id}/image`                  | Admin. `multipart/form-data` with one part `file`: JPEG, PNG or WebP, up to 5 MB                                                  | 200, `Product` with the new `imageUrl`                                                          | 400 `validation-error` (no `file` part, empty, or not an image); 404 `product-not-found`; 413 `file-too-large` |
+| `DELETE /products/{id}/image`               | Admin                                                                                                                             | 204                                                                                             | 404 `product-not-found`; 404 `image-not-found`                                                                 |
 
 Admin calls need the admin role (403 `forbidden` otherwise, in demo mode and once the gateway checks roles).
 
@@ -53,15 +56,15 @@ Admin calls need the admin role (403 `forbidden` otherwise, in demo mode and onc
 
 ```ts
 type ProductRequest = {
-  sku: string; // "^[A-Z0-9-]+$", 1 to 64 characters
-  name: string; // 1 to 200
-  description: string; // 1 to 4000
-  category: string; // 1 to 80, lower-cased by the server
-  brand?: string | null; // up to 80
-  price: number; // >= 0, at most 10 integer digits and 2 decimals
-  currency: string; // three letters, upper-cased by the server
-  stockQuantity: number; // whole number >= 0
-  expectedUpdatedAt?: string; // PUT only: optimistic lock, see 2.3
+    sku: string; // "^[A-Z0-9-]+$", 1 to 64 characters
+    name: string; // 1 to 200
+    description: string; // 1 to 4000
+    category: string; // 1 to 80, lower-cased by the server
+    brand?: string | null; // up to 80
+    price: number; // >= 0, at most 10 integer digits and 2 decimals
+    currency: string; // three letters, upper-cased by the server
+    stockQuantity: number; // whole number >= 0
+    expectedUpdatedAt?: string; // PUT only: optimistic lock, see 2.3
 };
 ```
 
@@ -88,22 +91,22 @@ GET /api/v1/products/search?q=hedphones&page=0&size=20
 
 ```json
 {
-  "content": [
-    {
-      "id": "0b9a7c1e-0002-4c3a-9a10-000000000002",
-      "sku": "AUD-OVR-200",
-      "name": "Studio Over-Ear Headphones",
-      "description": "Over-ear wireless headphones with deep bass, soft memory-foam cushions and 40-hour battery life.",
-      "category": "electronics",
-      "brand": "AuraSound",
-      "price": 8999,
-      "currency": "INR",
-      "stockQuantity": 45,
-      "inStock": true,
-      "updatedAt": "2026-06-01T09:00:00Z"
-    }
-  ],
-  "page": { "size": 20, "number": 0, "totalElements": 1, "totalPages": 1 }
+    "content": [
+        {
+            "id": "0b9a7c1e-0002-4c3a-9a10-000000000002",
+            "sku": "AUD-OVR-200",
+            "name": "Studio Over-Ear Headphones",
+            "description": "Over-ear wireless headphones with deep bass, soft memory-foam cushions and 40-hour battery life.",
+            "category": "electronics",
+            "brand": "AuraSound",
+            "price": 8999,
+            "currency": "INR",
+            "stockQuantity": 45,
+            "inStock": true,
+            "updatedAt": "2026-06-01T09:00:00Z"
+        }
+    ],
+    "page": { "size": 20, "number": 0, "totalElements": 1, "totalPages": 1 }
 }
 ```
 
@@ -113,27 +116,37 @@ The admin form sends the product's `updatedAt` as `expectedUpdatedAt` on `PUT`. 
 changed since, the server returns 409 `concurrent-update` and the app shows a banner with a Reload button.
 This field is an extension to the create/update body; it is optional, so clients that omit it skip the check.
 
+### 2.4 Product images
+
+One image per product, stored in a private S3 bucket. `imageUrl` is a pre-signed URL that works for 60 minutes
+from when the response was built, so clients must not store it: read the product again for a fresh one. If an
+image fails to load (an expired URL, the image store down), the app shows its drawn illustration instead.
+
+The server decides the file type from the file's first bytes, not from its name or `Content-Type`, and refuses
+anything that is not JPEG, PNG or WebP (SVG is refused: it can contain scripts). An upload replaces the previous
+image, changes `updatedAt` and gets a new URL. In demo mode the image is kept in the browser as a `data:` URL.
+
 ## 3. Cart (order-service)
 
 ```ts
 type CartItem = {
-  productId: string;
-  sku: string;
-  name: string;
-  unitPrice: number; // copied from the catalogue when the item was added
-  currency: string;
-  quantity: number; // 1 to 10 per line
-  lineTotal: number; // unitPrice * quantity
+    productId: string;
+    sku: string;
+    name: string;
+    unitPrice: number; // copied from the catalogue when the item was added
+    currency: string;
+    quantity: number; // 1 to 10 per line
+    lineTotal: number; // unitPrice * quantity
 };
 
 type Cart = {
-  id: string;
-  customerId: string;
-  items: CartItem[];
-  itemCount: number;
-  subtotal: number;
-  currency: string;
-  updatedAt: string;
+    id: string;
+    customerId: string;
+    items: CartItem[];
+    itemCount: number;
+    subtotal: number;
+    currency: string;
+    updatedAt: string;
 };
 ```
 
@@ -153,49 +166,49 @@ type Cart = {
 type OrderStatus = 'PENDING' | 'CONFIRMED' | 'CANCELLED';
 
 type OrderEvent = {
-  type:
-    | 'OrderPlaced'
-    | 'StockReserved'
-    | 'StockRejected'
-    | 'PaymentSucceeded'
-    | 'PaymentFailed'
-    | 'OrderConfirmed'
-    | 'OrderCancelled';
-  at: string; // ISO-8601
+    type:
+        | 'OrderPlaced'
+        | 'StockReserved'
+        | 'StockRejected'
+        | 'PaymentSucceeded'
+        | 'PaymentFailed'
+        | 'OrderConfirmed'
+        | 'OrderCancelled';
+    at: string; // ISO-8601
 };
 
 type ShippingAddress = {
-  fullName: string;
-  phone: string; // 10 digits
-  line1: string;
-  line2?: string;
-  city: string;
-  state: string; // Indian state or union territory
-  pinCode: string; // 6 digits
+    fullName: string;
+    phone: string; // 10 digits
+    line1: string;
+    line2?: string;
+    city: string;
+    state: string; // Indian state or union territory
+    pinCode: string; // 6 digits
 };
 
 type Order = {
-  id: string;
-  customerId: string;
-  status: OrderStatus;
-  cancellationReason: 'OUT_OF_STOCK' | 'PAYMENT_FAILED' | null;
-  lines: CartItem[];
-  itemCount: number;
-  total: number;
-  currency: string;
-  shippingAddress: ShippingAddress;
-  createdAt: string;
-  updatedAt: string;
-  timeline: OrderEvent[];
+    id: string;
+    customerId: string;
+    status: OrderStatus;
+    cancellationReason: 'OUT_OF_STOCK' | 'PAYMENT_FAILED' | null;
+    lines: CartItem[];
+    itemCount: number;
+    total: number;
+    currency: string;
+    shippingAddress: ShippingAddress;
+    createdAt: string;
+    updatedAt: string;
+    timeline: OrderEvent[];
 };
 
 type OrderSummary = {
-  id: string;
-  status: OrderStatus;
-  itemCount: number;
-  total: number;
-  currency: string;
-  createdAt: string;
+    id: string;
+    status: OrderStatus;
+    itemCount: number;
+    total: number;
+    currency: string;
+    createdAt: string;
 };
 ```
 
@@ -269,15 +282,17 @@ Demo users: Asha Verma (shopper, `c0ffee00-0000-4000-8000-000000000001`) and Rav
 
 ## 7. Error codes used by the app
 
-| Slug                  | Title               | Used for                              |
-| --------------------- | ------------------- | ------------------------------------- |
-| `validation-error`    | Validation failed   | Field errors (`errors` map)           |
-| `product-not-found`   | Product not found   | Unknown or deactivated product        |
-| `duplicate-sku`       | Duplicate SKU       | Creating an existing SKU              |
-| `concurrent-update`   | Concurrent update   | `expectedUpdatedAt` no longer matches |
-| `insufficient-stock`  | Not enough stock    | Cart quantity above stock             |
-| `empty-cart`          | Cart is empty       | Checkout with no items                |
-| `order-not-found`     | Order not found     | Unknown order, or another customer's  |
-| `forbidden`           | Forbidden           | Admin role needed                     |
-| `unauthenticated`     | Unauthenticated     | Missing or invalid customer identity  |
-| `service-unavailable` | Service unavailable | Demo outage switches (503)            |
+| Slug                  | Title               | Used for                                  |
+| --------------------- | ------------------- | ----------------------------------------- |
+| `validation-error`    | Validation failed   | Field errors (`errors` map)               |
+| `product-not-found`   | Product not found   | Unknown or deactivated product            |
+| `duplicate-sku`       | Duplicate SKU       | Creating an existing SKU                  |
+| `concurrent-update`   | Concurrent update   | `expectedUpdatedAt` no longer matches     |
+| `image-not-found`     | Image not found     | Removing an image a product does not have |
+| `file-too-large`      | File too large      | Upload over the size limit (413)          |
+| `insufficient-stock`  | Not enough stock    | Cart quantity above stock                 |
+| `empty-cart`          | Cart is empty       | Checkout with no items                    |
+| `order-not-found`     | Order not found     | Unknown order, or another customer's      |
+| `forbidden`           | Forbidden           | Admin role needed                         |
+| `unauthenticated`     | Unauthenticated     | Missing or invalid customer identity      |
+| `service-unavailable` | Service unavailable | Demo outage switches (503)                |
