@@ -1,6 +1,7 @@
 package com.auramart.catalog.repository;
 
 import com.auramart.catalog.domain.Product;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.data.domain.Page;
@@ -21,6 +22,19 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
     Page<Product> findByActiveTrue(Pageable pageable);
 
     Page<Product> findByActiveTrueAndCategory(String category, Pageable pageable);
+
+    /**
+     * Step 4.12: active products per category, counted by the database in one GROUP BY, instead of a
+     * client loading every product to count them. The partial (category, …) indexes from V5 cover it.
+     */
+    @Query("""
+            SELECT new com.auramart.catalog.repository.CategoryCount(p.category, count(p))
+            FROM Product p
+            WHERE p.active = true
+            GROUP BY p.category
+            ORDER BY p.category
+            """)
+    List<CategoryCount> countActiveByCategory();
 
     /**
      * Typo-tolerant search on name, brand and category (pg_trgm, V3 and V4 migrations).

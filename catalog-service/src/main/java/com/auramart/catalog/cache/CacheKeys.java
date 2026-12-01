@@ -22,6 +22,8 @@ public final class CacheKeys {
     public static final String PRODUCT_LIST = "productList";
     /** One page of search results (step 4.8). */
     public static final String PRODUCT_SEARCH = "productSearch";
+    /** The category counts, in each pod's memory, not in Redis (step 4.12). */
+    public static final String CATEGORIES = "categories";
 
     private CacheKeys() {
     }

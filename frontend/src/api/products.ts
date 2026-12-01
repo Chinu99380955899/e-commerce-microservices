@@ -1,8 +1,10 @@
 import { keepPreviousData, queryOptions, useQuery } from '@tanstack/react-query';
 import {
+  categoryCountsSchema,
   pagedProductsSchema,
   productSchema,
   semanticResultSchema,
+  type CategoryCounts,
   type CategoryKey,
   type PagedProducts,
   type Product,
@@ -30,7 +32,22 @@ export const productKeys = {
   search: (q: string, page: number, size: number) =>
     [...productKeys.all, 'search', q, page, size] as const,
   semantic: (q: string, limit: number) => [...productKeys.all, 'semantic', q, limit] as const,
+  // Under "products", so every product change in the admin also refreshes the counts.
+  categories: () => [...productKeys.all, 'categories'] as const,
 };
+
+/** Active products per category, counted by the server (one small request, not the whole catalogue). */
+export function listCategoryCounts(signal?: AbortSignal): Promise<CategoryCounts> {
+  return request('/categories', { schema: categoryCountsSchema, signal, withIdentity: false });
+}
+
+export function useCategoryCounts() {
+  return useQuery({
+    queryKey: productKeys.categories(),
+    queryFn: ({ signal }) => listCategoryCounts(signal),
+    staleTime: 60_000, // the server keeps the counts for a minute too
+  });
+}
 
 export function listProducts(
   params: ProductListParams,

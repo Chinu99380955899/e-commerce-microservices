@@ -252,6 +252,20 @@ function rememberAddress(customerId: string, address: ShippingAddress): void {
 
 export const handlers = [
   // ---------- Products ----------
+  http.get(`*${API}/categories`, async () => {
+    const blocked = await gate('catalogue');
+    if (blocked) return blocked;
+    const counts = new Map<string, number>();
+    for (const product of getDb().products) {
+      if (product.active) counts.set(product.category, (counts.get(product.category) ?? 0) + 1);
+    }
+    return HttpResponse.json(
+      [...counts.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, productCount]) => ({ key, productCount })),
+    );
+  }),
+
   http.get(`*${API}/products`, async ({ request }) => {
     const blocked = await gate('catalogue');
     if (blocked) return blocked;

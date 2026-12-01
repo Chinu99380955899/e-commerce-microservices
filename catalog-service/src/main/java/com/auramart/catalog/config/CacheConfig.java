@@ -9,7 +9,10 @@ import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import lombok.extern.slf4j.Slf4j;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.springframework.cache.Cache;
+import org.springframework.cache.caffeine.CaffeineCacheManager;
+import org.springframework.context.annotation.Primary;
 import org.springframework.cache.annotation.CachingConfigurer;
 import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.cache.interceptor.CacheErrorHandler;
@@ -58,7 +61,17 @@ public class CacheConfig implements CachingConfigurer {
     /** A cached pre-signed image URL must stay valid this long after its cache entry expires. */
     static final Duration MIN_URL_LIFE_AFTER_CACHE = Duration.ofMinutes(30);
 
+    /** Name of the per-pod (Caffeine) cache manager, for @Cacheable(cacheManager = ...). Step 4.12. */
+    public static final String LOCAL_CACHE_MANAGER = "localCacheManager";
+    /** How long each pod keeps the category counts. */
+    static final Duration CATEGORIES_TTL = Duration.ofSeconds(60);
+
+    /**
+     * The default cache manager (@Primary): any @Cacheable without a cacheManager uses Redis,
+     * which all pods share.
+     */
     @Bean
+    @Primary
     RedisCacheManager cacheManager(RedisConnectionFactory connectionFactory, JsonMapper jsonMapper,
             StringRedisTemplate redis, ImageProperties images) {
         requireUrlsToOutliveCacheEntries(images.urlTtl());
@@ -93,6 +106,21 @@ public class CacheConfig implements CachingConfigurer {
                 CacheKeys.PRODUCT, productCache,
                 CacheKeys.PRODUCT_LIST, pageCache,
                 CacheKeys.PRODUCT_SEARCH, pageCache), redis, SINGLE_FLIGHT);
+    }
+
+    /**
+     * Step 4.12: a second, in-memory cache manager (Caffeine), one copy per pod. Objects are kept as they
+     * are, not serialised, so cached values must be immutable. Only the names listed here exist.
+     */
+    @Bean(LOCAL_CACHE_MANAGER)
+    CaffeineCacheManager localCacheManager() {
+        CaffeineCacheManager manager = new CaffeineCacheManager(CacheKeys.CATEGORIES);
+        manager.setCaffeine(Caffeine.newBuilder()
+                .expireAfterWrite(CATEGORIES_TTL)
+                .maximumSize(100)
+                .recordStats());   // hits and misses, also exported as the cache.gets metric
+        manager.setAllowNullValues(false);
+        return manager;
     }
 
     /**

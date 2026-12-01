@@ -1,7 +1,7 @@
 import { useState, type ReactNode, type SyntheticEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { ArrowRight, Bot, Search, Sparkles } from 'lucide-react';
-import { useAllProducts, useProducts } from '../../api/products';
+import { useCategoryCounts, useProducts } from '../../api/products';
 import { useDocumentTitle } from '../../app/hooks';
 import { useAssistantUi } from '../assistant/assistantUi';
 import { CATEGORIES } from '../../lib/categories';
@@ -119,10 +119,9 @@ function Hero() {
 }
 
 function Categories() {
-  const all = useAllProducts();
-  const counts = new Map<string, number>();
-  for (const product of all.data ?? [])
-    counts.set(product.category, (counts.get(product.category) ?? 0) + 1);
+  // Counted by the server in one query, instead of loading every product to count them here.
+  const all = useCategoryCounts();
+  const counts = new Map((all.data ?? []).map((entry) => [entry.key, entry.productCount]));
   return (
     <section aria-labelledby="categories-heading">
       <div className="flex items-end justify-between gap-4">
@@ -204,10 +203,11 @@ function NewArrivals() {
 }
 
 function UnderBudget() {
-  const all = useAllProducts();
-  const items = (all.data ?? [])
+  // One page of the cheapest products, sorted by the server; enough to find four in stock under
+  // ₹1,500 without loading the whole catalogue.
+  const all = useProducts({ page: 0, size: 24, sort: 'price,asc' });
+  const items = (all.data?.content ?? [])
     .filter((product) => product.price < 1500 && product.stockQuantity > 0)
-    .sort((a, b) => a.price - b.price)
     .slice(0, 4);
   return (
     <ProductRow title="Under ₹1,500" id="budget-heading" moreTo="/products?sort=price%2Casc">

@@ -1,6 +1,7 @@
 package com.auramart.catalog.service;
 
 import com.auramart.catalog.cache.CacheKeys;
+import com.auramart.catalog.config.CacheConfig;
 import com.auramart.catalog.domain.Product;
 import com.auramart.catalog.dto.PagedResponse;
 import com.auramart.catalog.dto.ProductRequest;
@@ -41,7 +42,10 @@ public class ProductService {
      * Clearing every page on each write is simple and always correct; it only hurts the hit rate
      * if products are written very often, which a catalogue is not.
      */
-    @CacheEvict(cacheNames = {CacheKeys.PRODUCT_LIST, CacheKeys.PRODUCT_SEARCH}, allEntries = true)
+    @Caching(evict = {
+            @CacheEvict(cacheNames = {CacheKeys.PRODUCT_LIST, CacheKeys.PRODUCT_SEARCH}, allEntries = true),
+            @CacheEvict(cacheNames = CacheKeys.CATEGORIES, cacheManager = CacheConfig.LOCAL_CACHE_MANAGER,
+                    allEntries = true)})
     @Transactional
     public ProductResponse create(ProductRequest request) {
         if (repository.existsBySku(request.sku())) {
@@ -73,7 +77,10 @@ public class ProductService {
      */
     @Caching(evict = {
             @CacheEvict(cacheNames = CacheKeys.PRODUCT, key = "#id"),
-            @CacheEvict(cacheNames = {CacheKeys.PRODUCT_LIST, CacheKeys.PRODUCT_SEARCH}, allEntries = true)})
+            @CacheEvict(cacheNames = {CacheKeys.PRODUCT_LIST, CacheKeys.PRODUCT_SEARCH}, allEntries = true),
+            // Only this pod's copy: other pods may show old counts for up to 60 s (gap G22).
+            @CacheEvict(cacheNames = CacheKeys.CATEGORIES, cacheManager = CacheConfig.LOCAL_CACHE_MANAGER,
+                    allEntries = true)})
     @Transactional
     public ProductResponse update(UUID id, ProductRequest request) {
         Product product = repository.findByIdAndActiveTrue(id)
@@ -93,7 +100,10 @@ public class ProductService {
     /** Soft delete: the product is hidden from lists and lookups, but the row is kept. */
     @Caching(evict = {
             @CacheEvict(cacheNames = CacheKeys.PRODUCT, key = "#id"),
-            @CacheEvict(cacheNames = {CacheKeys.PRODUCT_LIST, CacheKeys.PRODUCT_SEARCH}, allEntries = true)})
+            @CacheEvict(cacheNames = {CacheKeys.PRODUCT_LIST, CacheKeys.PRODUCT_SEARCH}, allEntries = true),
+            // Only this pod's copy: other pods may show old counts for up to 60 s (gap G22).
+            @CacheEvict(cacheNames = CacheKeys.CATEGORIES, cacheManager = CacheConfig.LOCAL_CACHE_MANAGER,
+                    allEntries = true)})
     @Transactional
     public void delete(UUID id) {
         Product product = repository.findByIdAndActiveTrue(id)

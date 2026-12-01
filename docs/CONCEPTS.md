@@ -68,7 +68,7 @@ flowchart TD
     P0[Phase 0 setup ✅] --> P1[Phase 1 infrastructure ✅ partial]
     P1 --> P2[Phase 2 common-lib ✅ mostly]
     P2 --> P3[Phase 3 catalog ✅ CRUD, search, tests · ⬜ read replica]
-    P3 --> P4[Phase 4 ✅ Redis cache, stampede lock · 🟡 images in S3 · ⬜ categories cache]
+    P3 --> P4[Phase 4 ✅ Redis cache, stampede lock · 🟡 images in S3, category counts · ⬜ 4.5 AWS, 4.11 events]
     P4 --> P5[Phase 5 auth and gateway ⬜]
     P5 --> P6[Phase 6 inventory and orders ⬜]
     P6 --> P7[Phase 7 Kafka saga ⬜]
@@ -378,6 +378,12 @@ sequenceDiagram
 - **What:** an S3-compatible server in Docker (SeaweedFS) instead of real S3 during development and tests.
 - **Why:** free, offline and repeatable, and the same SDK code runs against both (dev/prod parity).
 - **Mistake to avoid:** assuming the stand-in is strict. Prove it: the tests check that unsigned, tampered and expired URLs are refused. One misconfiguration (credentials in a file that failed to load) silently allowed anonymous access.
+
+### 3.41 Two cache levels: local and shared 🟡
+- **What:** a local cache lives in each server's memory (Caffeine); a shared cache lives in Redis, the same for every server. The catalog uses both: Redis for products, lists and search; memory for the category counts.
+- **Why:** memory is the fastest place, but each server has its own copy, so a change on one server does not reach the others until their copy expires. Shared data that must be right at once goes to Redis; small, rarely changing data that may be a little old goes to memory.
+- **Where:** `CacheConfig` (two cache managers, Redis `@Primary`), `CategoryService`.
+- **Mistake to avoid:** caching a mutable object locally. Every caller gets the same object, so one caller's change would show up for everyone; cache immutable values (records, unmodifiable lists).
 
 ---
 

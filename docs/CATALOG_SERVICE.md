@@ -49,10 +49,13 @@ com.auramart.catalog
 ├── CatalogServiceApplication   starts Spring, scans com.auramart.catalog and com.auramart.common
 ├── controller/ProductController HTTP endpoints under /api/v1/products
 ├── controller/ProductImageController  PUT/DELETE /api/v1/products/{id}/image
+├── controller/CategoryController GET /api/v1/categories
 ├── service/ProductService       business rules, transactions, cache evictions
 ├── service/ProductLookup        cached read of one product (separate bean, see 6.6)
 ├── service/ProductImageService  upload order and clean-up for images (see 6.7)
 ├── service/ProductErrors        the catalog's business errors, worded in one place
+├── service/CategoryService      category counts, cached in each pod's memory (see 6.8)
+├── repository/CategoryCount     one row of the per-category count query
 ├── image/ImageStorage           where images live (S3ImageStorage is the real one)
 ├── image/ImageType              JPEG/PNG/WebP, recognised by their first bytes
 ├── image/ImageBucketInitializer creates the bucket on startup, locally only
@@ -167,6 +170,7 @@ Base path: `/api/v1/products`. All bodies are JSON. Errors use the standard prob
 | `DELETE` | `/api/v1/products/{id}` | Soft-delete a product | 204 | 404 |
 | `PUT` | `/api/v1/products/{id}/image` | Upload or replace the image: `multipart/form-data`, one part `file` (JPEG, PNG or WebP, up to 5 MB) | 200 + product | 400 (no file, empty, not an image), 404, 413 file-too-large |
 | `DELETE` | `/api/v1/products/{id}/image` | Remove the image | 204 | 404 product-not-found or image-not-found |
+| `GET` | `/api/v1/categories` | Categories that have active products, with `productCount`, in key order | 200 | — |
 
 ### 4.2 List parameters
 
@@ -450,6 +454,25 @@ The service code is plain AWS SDK v2 with an endpoint setting, so moving to Loca
 
 **Checked by hand (curl and the browser, real app):** upload 200; download through `imageUrl` 200 `image/png`, byte-for-byte the uploaded file; the same URL without its signature 403; a 6 MB upload 413 `file-too-large` from the servlet limit; the product page and the catalogue card show the photo, and products without one keep their illustration.
 
+### 6.8 Category counts in a local cache (Phase 4, step 4.12) 🟡
+
+`GET /api/v1/categories` returns `[{ "key": "bags", "productCount": 3 }, …]`. The database counts in one `GROUP BY` over the V5 partial index, instead of the browser loading every product to count them (which the home page used to do).
+
+**Two cache levels in one service:**
+
+| | Products, lists, search | Category counts |
+|---|---|---|
+| Where | Redis, shared by all pods | Each pod's own memory (Caffeine) |
+| Lifetime | 10–12 min | 60 s |
+| After a change | Evicted for every pod at once | Cleared on the pod that made the change; other pods may be up to 60 s behind (G22) |
+| Why | Must be right at once (prices, stock) | Tiny, the same for everyone, and a minute-old count is fine on a home page; memory is faster than any network call |
+
+How it is wired: a second cache manager (`localCacheManager`, Caffeine) next to Redis. Redis is `@Primary`, so every existing `@Cacheable` still uses it, and `CategoryService` names the local one. `sync = true` makes one request per pod recount when the minute is up. Cached objects are kept as they are, not serialised, so the list is unmodifiable.
+
+**Measured on 1,000,000 products:** the count takes 110–168 ms (a parallel index-only scan). Uncached, every home-page view would pay that; cached, each pod pays it once a minute. Through HTTP, cached answers take about 4 ms. `cache.gets{cache=categories}` shows hits and misses like the Redis caches.
+
+**Frontend:** the home page uses the endpoint for "Shop by category", and "Under ₹1,500" now reads one page sorted by price (24 products) instead of the whole catalogue. A test checks that the home page never pages through all products.
+
 ---
 
 ## 7. Concurrency
@@ -585,6 +608,8 @@ mvn -pl catalog-service spring-boot:run
 | `CacheConfigTest` | Unit | An image URL lifetime shorter than a cache entry's life is refused at startup |
 | `GlobalExceptionHandlerTest` (common-lib, 2 tests) | Unit | The servlet's size limit becomes 413 `file-too-large`; a missing part becomes 400 with `errors.file` |
 | Frontend: `ProductArt.test`, `images.test`, `ProductFormPage.test` (8 tests) | Vitest | Photo shown, illustration as fallback when it fails to load; the same file rules as the server; the edit page uploads the chosen file and shows the result, and refuses a GIF without uploading |
+| `CategoryApiIntegrationTest` (2 tests) | Integration, Testcontainers | Counts only active products per category; the answer comes from memory (a row inserted behind the cache is not counted) until a product change on this pod clears it |
+| Frontend: `HomePage.test` (2 tests) | Vitest | Category counts come from `/categories`; the home page never loads the whole catalogue |
 | `SingleFlightRedisCacheTest` (6 tests) | Integration, Testcontainers | 20 concurrent misses run a slow loader once; 20 concurrent `getActive` calls through the real service store the product once; a crashed lock holder only delays the others; a waiter reads the database itself after the maximum wait; a failed load releases the lock; values stored under the lock keep their own TTL. Checked that 4 of the 6 fail when the lock is switched off |
 | `ProductCacheIntegrationTest` (6 tests) | Integration, Testcontainers | Real Redis. A row changed directly in the database (behind the cache) still shows the old value, which proves the answer came from Redis; then update, delete and create evict it. Also: TTL 10–12 min with jitter, "not found" TTL ≤ 60 s, a repeated miss counts as a cache hit, list and search pages are cleared on writes |
 
@@ -615,16 +640,19 @@ Fixed: G1 (raced duplicate SKU now 409), G4 (one not-found helper), G6 (search, 
 | G18 | If deleting a replaced image fails (S3 down), the old object stays in the bucket | Orphan objects cost a little storage | A nightly job that deletes objects no row points at, or an S3 lifecycle rule |
 | G19 | Uploads pass through the service | Each upload uses up to 5 MB of service memory and bandwidth | Pre-signed PUT: the browser uploads straight to S3, the service only signs, checks and records the key |
 | G20 | Images are served straight from S3, with a new signature in every response | No CDN caching: every new URL is a new cache key | CloudFront in front of the bucket (step 11.10), with signed cookies or public image paths |
+| G22 | The category counts live in each pod's memory: a change clears only the pod that made it | Other pods may show counts up to 60 s old | Clear them from the `ProductUpdated` event (step 4.11), or accept it (it is a home-page count) |
+| G23 | The admin dashboard still loads every product to compute its numbers | Slow and heavy with a large catalogue | A stats endpoint computed by SQL (`count`, `sum(price * stock)`, …) |
+| G24 | Cart lines look up their category in the whole catalogue (for the icon) | Same, on the cart page | Carry the category in cart lines (order-service, Phase 6) |
 | G21 | The demo-mode upload (MSW) has no automated test | In Vitest, jsdom's `File` and Node's `fetch` do not mix, so a multipart body cannot reach the mock server | Only type-checked; the real multipart path is covered by `ProductImageIntegrationTest` |
 
 ---
 
 ## 13. Next steps, in order
 
-1. Commit and merge steps 4.6–4.7 (product images; tests green).
-2. Step 4.12: Caffeine local cache for categories, with a categories endpoint.
+1. Commit and merge steps 4.6–4.7 (product images) and 4.12 (category counts); tests green.
+2. Phase 5: auth-service and the API gateway.
 3. Step 4.5, when you have an AWS account: a bucket, and an IAM policy that allows only `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on it. Until Phase 11 the local SeaweedFS is enough.
 4. Step 4.11 waits for Kafka (Phase 7). Step 1.5 then 3.13 (read replica) can be done any time.
-5. Optional tuning: G12 to G21.
+5. Optional tuning: G12 to G24.
 
 Each later service follows the same pattern: contract, migration, entity, DTOs, mapper, repository, service, controller, tests, then documentation like this one.

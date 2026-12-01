@@ -23,6 +23,12 @@ export const productSchema = z.object({
 });
 export type Product = z.infer<typeof productSchema>;
 
+/** GET /categories: active products per category, counted by the server. */
+export const categoryCountsSchema = z.array(
+  z.object({ key: z.string(), productCount: z.number().int().nonnegative() }),
+);
+export type CategoryCounts = z.infer<typeof categoryCountsSchema>;
+
 export function pagedSchema<T extends z.ZodType>(item: T) {
   return z.object({
     content: z.array(item),
