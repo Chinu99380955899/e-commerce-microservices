@@ -16,8 +16,8 @@ Event-driven e-commerce platform with an AI shopping assistant, designed for **1
 | Service | Port | Status |
 |---|---|---|
 | api-gateway | 8080 | ⏳ planned |
-| auth-service | 8081 | ⏳ planned |
-| catalog-service | 8082 | ⏳ planned |
+| auth-service | 8081 | 🟡 built, in review ([guide](docs/AUTH_SERVICE.md)) |
+| catalog-service | 8082 | ✅ built ([guide](docs/CATALOG_SERVICE.md)) |
 | order-service | 8083 | ⏳ planned |
 | inventory-service | 8084 | ⏳ planned |
 | payment-service | 8085 | ⏳ planned |

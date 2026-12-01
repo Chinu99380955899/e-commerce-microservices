@@ -23,6 +23,7 @@
     <modules>
         <module>common-lib</module>
         <module>catalog-service</module>
+        <module>auth-service</module>
     </modules>
 
     <!-- (D) One place for all versions -->

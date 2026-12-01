@@ -278,22 +278,38 @@ The server remembers each conversation by `conversationId`, including the produc
 | Anonymous (`VITE_AUTH_MODE=anonymous`) | No login. A `crypto.randomUUID()` is kept in localStorage and sent as `X-Customer-Id`. Admin pages say "Admin (no login yet)"                                                                            |
 | OIDC (`VITE_AUTH_MODE=oidc`)           | Keycloak, realm `auramart`, client `auramart-web`, Authorization Code with PKCE. Redirect URI `/auth/callback`. Roles from `realm_access.roles` (`shopper`, `admin`). Customer ID from the token's `sub` |
 
+Password mode (auth-service, Phase 5; frontend mode to follow with the gateway):
+
+| Method and path       | Request                                            | Response                                                                    | Errors                                                  |
+| --------------------- | -------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `POST /auth/register` | `{ email, password, displayName }` (password 8–72) | 201 `{ accessToken, tokenType, expiresIn, user }` + httpOnly refresh cookie | 400 `validation-error`; 409 `email-taken`               |
+| `POST /auth/login`    | `{ email, password }`                              | 200, same body and cookie                                                   | 401 `invalid-credentials`                               |
+| `POST /auth/refresh`  | refresh cookie                                     | 200, same body, new cookie                                                  | 401 `invalid-refresh-token`, 401 `refresh-token-reused` |
+| `POST /auth/logout`   | refresh cookie, optional bearer                    | 204, cookie cleared                                                         |                                                         |
+| `GET /auth/me`        | bearer                                             | `{ id, email, displayName, roles }`                                         | 401 `unauthenticated`                                   |
+
+The access token's `sub` is the customer id, and its `roles` claim holds `shopper` and/or `admin`.
+
 Demo users: Asha Verma (shopper, `c0ffee00-0000-4000-8000-000000000001`) and Ravi Kumar (admin,
 `c0ffee00-0000-4000-8000-000000000002`).
 
 ## 7. Error codes used by the app
 
-| Slug                  | Title               | Used for                                  |
-| --------------------- | ------------------- | ----------------------------------------- |
-| `validation-error`    | Validation failed   | Field errors (`errors` map)               |
-| `product-not-found`   | Product not found   | Unknown or deactivated product            |
-| `duplicate-sku`       | Duplicate SKU       | Creating an existing SKU                  |
-| `concurrent-update`   | Concurrent update   | `expectedUpdatedAt` no longer matches     |
-| `image-not-found`     | Image not found     | Removing an image a product does not have |
-| `file-too-large`      | File too large      | Upload over the size limit (413)          |
-| `insufficient-stock`  | Not enough stock    | Cart quantity above stock                 |
-| `empty-cart`          | Cart is empty       | Checkout with no items                    |
-| `order-not-found`     | Order not found     | Unknown order, or another customer's      |
-| `forbidden`           | Forbidden           | Admin role needed                         |
-| `unauthenticated`     | Unauthenticated     | Missing or invalid customer identity      |
-| `service-unavailable` | Service unavailable | Demo outage switches (503)                |
+| Slug                    | Title                     | Used for                                                    |
+| ----------------------- | ------------------------- | ----------------------------------------------------------- |
+| `validation-error`      | Validation failed         | Field errors (`errors` map)                                 |
+| `product-not-found`     | Product not found         | Unknown or deactivated product                              |
+| `duplicate-sku`         | Duplicate SKU             | Creating an existing SKU                                    |
+| `concurrent-update`     | Concurrent update         | `expectedUpdatedAt` no longer matches                       |
+| `image-not-found`       | Image not found           | Removing an image a product does not have                   |
+| `file-too-large`        | File too large            | Upload over the size limit (413)                            |
+| `insufficient-stock`    | Not enough stock          | Cart quantity above stock                                   |
+| `empty-cart`            | Cart is empty             | Checkout with no items                                      |
+| `order-not-found`       | Order not found           | Unknown order, or another customer's                        |
+| `forbidden`             | Forbidden                 | Admin role needed                                           |
+| `unauthenticated`       | Unauthenticated           | Missing or invalid customer identity                        |
+| `email-taken`           | Email already registered  | Sign-up with an existing email                              |
+| `invalid-credentials`   | Invalid email or password | Wrong email or password (same answer for both)              |
+| `invalid-refresh-token` | Sign-in expired           | Missing, expired or revoked refresh cookie                  |
+| `refresh-token-reused`  | Sign-in ended             | An old refresh token came back; the whole sign-in was ended |
+| `service-unavailable`   | Service unavailable       | Demo outage switches (503)                                  |

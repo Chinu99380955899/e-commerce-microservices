@@ -23,3 +23,6 @@ coverage/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local signing keys (auth-service). Never commit private keys.
+infra/keys/

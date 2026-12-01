@@ -69,7 +69,7 @@ flowchart TD
     P1 --> P2[Phase 2 common-lib ✅ mostly]
     P2 --> P3[Phase 3 catalog ✅ CRUD, search, tests · ⬜ read replica]
     P3 --> P4[Phase 4 ✅ Redis cache, stampede lock · 🟡 images in S3, category counts · ⬜ 4.5 AWS, 4.11 events]
-    P4 --> P5[Phase 5 auth and gateway ⬜]
+    P4 --> P5[Phase 5 🟡 auth-service · ⬜ gateway, frontend sign-in]
     P5 --> P6[Phase 6 inventory and orders ⬜]
     P6 --> P7[Phase 7 Kafka saga ⬜]
     P7 --> P8[Phase 8 notifications ⬜]
@@ -384,6 +384,38 @@ sequenceDiagram
 - **Why:** memory is the fastest place, but each server has its own copy, so a change on one server does not reach the others until their copy expires. Shared data that must be right at once goes to Redis; small, rarely changing data that may be a little old goes to memory.
 - **Where:** `CacheConfig` (two cache managers, Redis `@Primary`), `CategoryService`.
 - **Mistake to avoid:** caching a mutable object locally. Every caller gets the same object, so one caller's change would show up for everyone; cache immutable values (records, unmodifiable lists).
+
+### 3.42 Password hashing (BCrypt) 🟡
+- **What:** the database keeps `{bcrypt}$2a$10$…`, never the password. BCrypt is slow on purpose and salts every hash, so a stolen table cannot be reversed with precomputed tables and is slow to guess against.
+- **Why:** passwords are reused across sites; a leak here must not expose them.
+- **Where:** `SecurityConfig.passwordEncoder` (`DelegatingPasswordEncoder`: the `{bcrypt}` prefix lets the algorithm change later).
+- **Mistakes to avoid:** a fast hash (SHA-256) for passwords; passwords longer than 72 bytes (BCrypt silently ignores the rest, so they are refused); different errors or timings for "unknown email" and "wrong password" (they reveal which accounts exist).
+
+### 3.43 JWT, RS256 and JWKS 🟡
+- **What:** a JWT is header.claims.signature, base64-encoded and **signed, not encrypted**. RS256 signs with a private key and verifies with the public key, which auth-service publishes as a JWKS at `/.well-known/jwks.json`.
+- **Why:** services verify tokens on their own, without calling auth-service, and none of them can forge one.
+- **Where:** `AccessTokenService`, `JwtKeyConfig`, `JwksController`.
+- **Mistakes to avoid:** personal data in claims; long-lived access tokens (they cannot be recalled); a shared secret (HS256) that every verifier could also sign with.
+
+### 3.44 Refresh tokens: rotation and reuse detection 🟡
+- **What:** a long-lived, random, single-use token that buys a new short access token. Each use replaces it; a used one coming back revokes the whole family.
+- **Why:** a stolen refresh token is useful only until the real user refreshes, and replaying it ends the session for everyone, which reveals the theft.
+- **Where:** `RefreshTokenService` (hash-only storage, `SELECT … FOR UPDATE`).
+
+### 3.45 Cookies and CSRF in a token API 🟡
+- **What:** the refresh token travels in an `HttpOnly; SameSite=Strict; Path=/api/v1/auth` cookie; the access token in an `Authorization` header.
+- **Why:** HttpOnly keeps it from scripts (XSS); SameSite=Strict keeps other sites from making the browser send it (CSRF), so no CSRF token is needed.
+- **Where:** `RefreshCookies`, `SecurityConfig` (stateless, CSRF off).
+
+### 3.46 Transactions that must save and still fail 🟡
+- **What:** by default Spring rolls back on any runtime exception. Revoking a family **and** answering 401 needs `@Transactional(noRollbackFor = BusinessException.class)` on every transactional method the exception passes through.
+- **Why:** otherwise the revocation silently disappears and the stolen session stays alive.
+- **Where:** `RefreshTokenService.rotate`, `AuthService.refresh`; a test proves it ("401 expected, was 200" without it).
+
+### 3.47 Method security 🟡
+- **What:** `@EnableMethodSecurity` plus `@PreAuthorize("hasRole('admin')")` on a method; the token's `roles` claim becomes `ROLE_admin`.
+- **Why:** the rule sits next to the code it protects and is checked on every call.
+- **Where:** `UserAdminController`, `SecurityConfig.rolesConverter`.
 
 ---
 
